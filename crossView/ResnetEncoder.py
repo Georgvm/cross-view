@@ -89,7 +89,7 @@ class ResnetEncoder(nn.Module):
             self.encoder = resnet_multiimage_input(
                 num_layers, pretrained, num_input_images)
         else:
-            self.encoder = resnets[num_layers](pretrained)
+            self.encoder = resnets[num_layers](weights=None)
 
         if num_layers > 34:
             self.num_ch_enc[1:] *= 4

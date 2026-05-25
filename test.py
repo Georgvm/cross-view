@@ -1,6 +1,7 @@
 import argparse
 import glob
 import os
+import time
 
 import PIL.Image as pil
 
@@ -16,6 +17,8 @@ from torchvision import transforms
 
 from easydict import EasyDict as edict
 import matplotlib.pyplot as PLT
+
+torch.backends.cudnn.benchmark = True
 
 
 def get_args():
@@ -51,7 +54,7 @@ def get_args():
 
 def save_topview(idx, tv, name_dest_im):
     tv_np = tv.squeeze().cpu().numpy()
-    true_top_view = np.zeros((tv_np.shape[1], tv_np.shape[2]))
+    true_top_view = np.zeros((tv_np.shape[1], tv_np.shape[2]), dtype=np.uint8)
     true_top_view[tv_np[1] > tv_np[0]] = 255
     dir_name = os.path.dirname(name_dest_im)
     if not os.path.exists(dir_name):
@@ -99,15 +102,6 @@ def test(args):
         v in DEC_dict.items() if k in models["decoder"].state_dict()}
     models["decoder"].load_state_dict(filtered_dict_dec)
 
-    transform_decoder_path = os.path.join(args.model_path, "transform_decoder.pth")
-    TRDEC_dict = torch.load(transform_decoder_path, map_location=device)
-    models["transform_decoder"] = model.Decoder(
-        models["encoder"].resnet_encoder.num_ch_enc)
-    filtered_dict_trdec = {
-        k: v for k,
-        v in TRDEC_dict.items() if k in models["transform_decoder"].state_dict()}
-    models["transform_decoder"].load_state_dict(filtered_dict_trdec)
-
     for key in models.keys():
         models[key].to(device)
         models[key].eval()
@@ -138,9 +132,12 @@ def test(args):
     print("-> Predicting on {:d} test images".format(len(paths)))
 
     # PREDICTING ON EACH IMAGE IN TURN
-    with torch.no_grad():
+    inference_times = []
+    torch.cuda.reset_peak_memory_stats(device)
+    with torch.inference_mode():
         for idx, image_path in enumerate(paths):
 
+            start_time = time.perf_counter()
             # Load image and preprocess
             input_image = pil.open(image_path).convert('RGB')
             original_width, original_height = input_image.size
@@ -158,7 +155,8 @@ def test(args):
             output_name = os.path.splitext(os.path.basename(image_path))[0]
             print("Processing {:d} of {:d} images- ".format(idx + 1, len(paths)))
             tv = models["decoder"](features, is_training=False)
-            transform_tv = models["transform_decoder"](transform_feature, is_training=False)
+            torch.cuda.synchronize()
+            inference_times.append(time.perf_counter() - start_time)
 
             save_topview(
                 idx,
@@ -167,6 +165,15 @@ def test(args):
                     args.out_dir,
                     args.type,
                     "{}.png".format(output_name)))
+
+    if inference_times:
+        avg_time = sum(inference_times) / len(inference_times)
+        print("Average inference time: {:.4f}s ({:.2f} FPS)".format(
+            avg_time, 1.0 / avg_time))
+        peak_allocated = torch.cuda.max_memory_allocated(device) / (1024 ** 2)
+        peak_reserved = torch.cuda.max_memory_reserved(device) / (1024 ** 2)
+        print("Peak CUDA memory: allocated {:.1f} MiB, reserved {:.1f} MiB".format(
+            peak_allocated, peak_reserved))
 
     print('-> Done!')
 
